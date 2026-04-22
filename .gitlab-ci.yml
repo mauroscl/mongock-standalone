@@ -1,0 +1,50 @@
+image: gradle:8.8.0-jdk17
+
+stages:
+  - migrate
+
+variables:
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
+  CONSUL_BASE_URL: "http://consul:8500"
+  CONSUL_CONNECTION_KEY: "config/mongock/mongodb/connection"
+  VAULT_ADDR: "http://vault:8200"
+  VAULT_TOKEN: "root"
+  VAULT_SECRET_PATH: "secret/data/mongock/mongodb"
+  VAULT_PASSWORD_FIELD: "password"
+  MONGOCK_CHANGELOG_COLLECTION: "mongockCustomChangeLog"
+  MONGOCK_LOCK_COLLECTION: "mongockCustomLock"
+
+mongock-migration:
+  stage: migrate
+  services:
+    - name: mongo:7.0
+      alias: mongo
+    - name: hashicorp/consul:1.19
+      alias: consul
+      command: ["agent", "-dev", "-client=0.0.0.0"]
+    - name: hashicorp/vault:1.16
+      alias: vault
+      command: ["server", "-dev", "-dev-root-token-id=root", "-dev-listen-address=0.0.0.0:8200"]
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl > /dev/null
+    - until curl --silent --fail "$CONSUL_BASE_URL/v1/status/leader" > /dev/null; do sleep 1; done
+    - until curl --silent --fail "$VAULT_ADDR/v1/sys/health" > /dev/null; do sleep 1; done
+    - >
+      curl --silent --show-error --fail
+      --request POST
+      --header "X-Vault-Token: $VAULT_TOKEN"
+      --header "Content-Type: application/json"
+      --data '{"data":{"password":"mongock-pass"}}'
+      "$VAULT_ADDR/v1/secret/data/mongock/mongodb"
+    - >
+      curl --silent --show-error --fail
+      --request PUT
+      --data "mongodb://mongock-user:{{password}}@mongo:27017/mongock?authSource=admin"
+      "$CONSUL_BASE_URL/v1/kv/$CONSUL_CONNECTION_KEY"
+  script:
+    - gradle --no-daemon runMongock
+  cache:
+    key: gradle-cache
+    paths:
+      - .gradle/wrapper
+      - .gradle/caches
